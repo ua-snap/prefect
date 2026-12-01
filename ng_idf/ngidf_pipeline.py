@@ -4,7 +4,8 @@ Run the NG-IDF curation pipeline (ua-snap/ng-idf_curation) on Chinook and docume
 The science and the checks live in the curation repo (`ngidf/pipeline.py`). This flow only drives it
 over SSH:
 
-  1. clone or update the curation repo at the requested branch (or commit);
+  1. download fresh copies of the curation repo (the requested branch, or a commit) and of
+     ua-snap/rasdaman-audit into a new folder for this flow run;
   2. `pipeline.py info` and `plan`: the model version and every stage's state. A stage whose
      fingerprint (its code, inputs and settings) already has a passing result is reused, not re-run;
   3. submit every stage that is ready (independent stages run side by side on Slurm), wait for the
@@ -18,6 +19,7 @@ pass its label as `model_version`. Only the stages that read the model run again
 """
 
 import json
+import re
 import shlex
 import time
 from pathlib import Path
@@ -32,6 +34,12 @@ import ngidf_artifacts as art
 SSH_HOST = "chinook04.rcs.alaska.edu"
 SSH_PORT = 22
 REPO_NAME = "ng-idf_curation"
+# the coverage stage runs this repo's Rasdaman metadata check; its commit is part of the stage's fingerprint
+AUDIT_REPO = "rasdaman-audit"
+# each flow run downloads the code into <working_directory>/<RUN_DIR_PREFIX><time>_<run name>/; folders
+# with that prefix older than KEEP_RUN_DIRS_DAYS are deleted (nothing else in working_directory is touched)
+RUN_DIR_PREFIX = "ngidf_flow_run_"
+KEEP_RUN_DIRS_DAYS = 30
 # non-interactive SSH shells do not read the login profile; it puts sbatch/squeue/sacct on PATH
 PREAMBLE = ". /etc/profile >/dev/null 2>&1; "
 
@@ -39,8 +47,10 @@ PREAMBLE = ". /etc/profile >/dev/null 2>&1; "
 class Pipeline:
     """`python -I ngidf/pipeline.py ...` in the clone on Chinook; every command prints one JSON document."""
 
-    def __init__(self, ssh, repo_dir, python, model_version="", data_root=""):
+    def __init__(self, ssh, repo_dir, python, model_version="", data_root="", env=None):
         self.ssh, self.repo, self.python = ssh, str(repo_dir), python
+        # environment variables for pipeline.py; they override config/paths.env
+        self.env = " ".join(f"{k}={shlex.quote(str(v))}" for k, v in (env or {}).items())
         self.globals = []
         if model_version:
             self.globals += ["--model-version", model_version]
@@ -50,7 +60,8 @@ class Pipeline:
     def command(self, *args):
         argv = " ".join(shlex.quote(a) for a in [*self.globals, *args])
         # python is not quoted so that $HOME in it expands
-        return f"{PREAMBLE}cd {shlex.quote(self.repo)} && {self.python} -I ngidf/pipeline.py {argv}"
+        env = f"{self.env} " if self.env else ""
+        return f"{PREAMBLE}cd {shlex.quote(self.repo)} && {env}{self.python} -I ngidf/pipeline.py {argv}"
 
     def run(self, *args, allow_fail=False):
         status, out, err = utils.exec_command(self.ssh, self.command(*args))
@@ -102,32 +113,62 @@ def decide(plan, stop_before="", retry_failed=False):
 
 
 # ----------------------------------------------------------------------------------------- tasks
-@task(task_run_name="clone-curation-repo")
+def remote_path(path):
+    """`path` quoted for the remote shell; a leading ~ becomes the SSH account's home directory."""
+    p = str(path)
+    if p == "~":
+        return '"$HOME"'
+    if p.startswith("~/"):
+        return '"$HOME"' + shlex.quote(p[1:])
+    return shlex.quote(p)
+
+
+def run_dir_name():
+    """Folder name for this flow run's code: the prefix, the local time and the flow run's name."""
+    try:
+        from prefect.runtime import flow_run as fr
+        name = str(fr.name or "")
+    except Exception:   # older Prefect, or not inside a flow run
+        name = ""
+    name = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-") or "run"
+    return f"{RUN_DIR_PREFIX}{time.strftime('%Y%m%d_%H%M%S')}_{name}"
+
+
+@task(task_run_name="download-code")
 def prepare_repo(ssh, branch_name, working_directory, curation_commit):
-    """Clone the curation repo, or update the flow's existing clone, and check out the branch head
-    (or an exact commit). The clone belongs to the flow: it refuses to touch one with local edits.
-    Done here rather than with utils.clone_github_repository so git's own error reaches the log."""
+    """Download fresh copies of the curation repo (the branch head, or an exact commit) and of rasdaman-audit
+    into a new folder for this flow run: <working_directory>/ngidf_flow_run_<time>_<run name>/.
+
+    The SSH account owns the copies, so git needs no settings (it refuses to work in a clone that belongs
+    to another account). A folder per run means jobs still queued from an earlier flow run keep the code
+    they were prepared with. Older folders with the same prefix are deleted after KEEP_RUN_DIRS_DAYS.
+    Done here rather than with utils.clone_github_repository so git's own error reaches the log.
+    Returns the absolute paths of both clones."""
     q = shlex.quote
-    repo = f"{working_directory}/{REPO_NAME}"
+    base = remote_path(working_directory)
+    run = f"{base}/{q(run_dir_name())}"
     checkout = (f"git checkout -q --detach {q(curation_commit)}" if curation_commit
                 else f"git checkout -q -B {q(branch_name)} origin/{q(branch_name)}")
-    cmd = (f"set -e; export GIT_TERMINAL_PROMPT=0; mkdir -p {q(str(working_directory))}; "
-           f"if [ ! -d {q(repo)}/.git ]; then git clone -q https://github.com/ua-snap/{REPO_NAME}.git {q(repo)}; fi; "
-           f"cd {q(repo)}; "
-           f"if [ -n \"$(git status --porcelain --untracked-files=no)\" ]; then "
-           f"echo 'the clone has local edits; it belongs to the flow, so commit or discard them' >&2; exit 3; fi; "
-           f"git fetch -q --prune origin; "
+    cmd = (f"set -e; export GIT_TERMINAL_PROMPT=0; mkdir -p {base}; "
+           f"find {base} -mindepth 1 -maxdepth 1 -type d -name '{RUN_DIR_PREFIX}*' -mtime +{KEEP_RUN_DIRS_DAYS} "
+           f"-exec rm -rf {{}} +; "
+           f"mkdir {run}; cd {run}; "
+           f"git clone -q https://github.com/ua-snap/{AUDIT_REPO}.git {AUDIT_REPO}; "
+           f"git clone -q https://github.com/ua-snap/{REPO_NAME}.git {REPO_NAME}; "
+           f"cd {REPO_NAME}; "
            + ("" if curation_commit else
               f"if ! git rev-parse -q --verify origin/{q(branch_name)} >/dev/null; then "
               f"echo \"ua-snap/{REPO_NAME} has no branch {q(branch_name)} (branch_name names a branch of the "
               f"curation repo, not of this prefect repo). Its branches: $(git branch -r --format='%(refname:lstrip=3)' "
               f"| grep -v '^HEAD$' | tr '\\n' ' ')\" >&2; exit 4; fi; ")
-           + f"{checkout}; git log -1 --format='%H %s'")
+           + f"{checkout}; pwd -P; (cd ../{AUDIT_REPO} && pwd -P); git log -1 --format='%H %s'")
     status, out, err = utils.exec_command(ssh, cmd)
-    if status != 0:
-        raise RuntimeError(f"preparing the curation repo at {repo} failed (exit {status}):\n{err or out}")
-    get_run_logger().info(f"{repo} at {out}")
-    return repo
+    lines = (out or "").strip().splitlines()
+    if status != 0 or len(lines) < 3:
+        raise RuntimeError(f"downloading the code into {run} failed (exit {status}):\n{err or out}")
+    code = dict(repo=lines[0], audit=lines[1], commit=lines[2])
+    get_run_logger().info(f"{code['repo']} at {code['commit']}; rasdaman-audit in {code['audit']}")
+    return code
 
 
 @task(task_run_name="check-access-to-the-model")
@@ -289,7 +330,7 @@ def ngidf_pipeline(
     ssh_username: str,
     ssh_private_key_path: Path,
     branch_name: str = "main",
-    working_directory: Path = Path("/import/beegfs/SNAP/jdpaul3"),
+    working_directory: str = "~/ngidf_flow_runs",
     model_version: str = "",
     data_root: str = "",
     curation_commit: str = "",
@@ -306,7 +347,8 @@ def ngidf_pipeline(
         ssh_private_key_path: Private key for that account.
         branch_name: Branch of the curation repo, ua-snap/ng-idf_curation, to run (not a branch of this
             prefect repo).
-        working_directory: Where the curation repo is cloned on Chinook.
+        working_directory: Folder on Chinook where each flow run downloads the code, into a new subfolder
+            (~ is the SSH account's home). Subfolders older than 30 days are deleted.
         model_version: Label of a file in config/model_versions/ (empty: the repo's CURRENT).
         data_root: Override DATA_ROOT from config/paths.env (empty: keep it).
         curation_commit: Run this exact commit instead of the branch head (empty: branch head).
@@ -334,8 +376,9 @@ def ngidf_pipeline(
     ssh.get_transport().set_keepalive(60)   # the waits last hours
     try:
         utils.check_for_nfs_mount(ssh, "/import/beegfs")
-        repo = prepare_repo(ssh, branch_name, working_directory, curation_commit)
-        pipe = Pipeline(ssh, repo, driver_python, model_version, data_root)
+        code = prepare_repo(ssh, branch_name, working_directory, curation_commit)
+        pipe = Pipeline(ssh, code["repo"], driver_python, model_version, data_root,
+                        env={"RASDAMAN_AUDIT": code["audit"]})
 
         info = pipe.run("info")[0]
         if info["curation_dirty"]:
@@ -459,7 +502,7 @@ if __name__ == "__main__":
             "ssh_username": "jdpaul3",
             "ssh_private_key_path": "/path/to/.ssh/id_rsa",
             "branch_name": "main",
-            "working_directory": Path("/import/beegfs/SNAP/jdpaul3"),
+            "working_directory": "~/ngidf_flow_runs",
             "model_version": "",
             "stop_before": "",
             "retry_failed": False,

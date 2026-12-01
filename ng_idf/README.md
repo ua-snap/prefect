@@ -8,7 +8,10 @@ The science and the checks live in the curation repo (`ngidf/pipeline.py`, `ngid
 
 ## What a run does
 
-1. Clones or updates the curation repo on Chinook (`branch_name`, or an exact `curation_commit`).
+1. Downloads fresh copies of the curation repo (`branch_name`, or an exact `curation_commit`) and of `ua-snap/rasdaman-audit` into a new folder for this flow run on Chinook: `<working_directory>/ngidf_flow_run_<time>_<run name>/`.
+   - The SSH account owns the copies, so git needs no `safe.directory` settings, and any account in the data directory's group can run the flow.
+   - Jobs still queued from an earlier flow run keep the code they were prepared with.
+   - Folders with that prefix older than 30 days are deleted; nothing else in `working_directory` is touched.
 2. Asks the pipeline for its plan. Each of the 25 stages has a **fingerprint**: a hash of its code, inputs and settings.
    - A stage whose fingerprint already has a passing result is **reused**, not run again.
    - A changed stage runs in a new directory. Nothing is overwritten.
@@ -37,7 +40,7 @@ The report for the dataset author is a separate self-contained HTML file written
 |---|---|---|
 | `ssh_username`, `ssh_private_key_path` | | Chinook account that owns the data directory |
 | `branch_name` | `main` | Branch of the **curation** repo (`ng-idf_curation`), not of this prefect repo |
-| `working_directory` | `/import/beegfs/SNAP/jdpaul3` | Where the repo is cloned on Chinook |
+| `working_directory` | `~/ngidf_flow_runs` | Where each flow run downloads the code on Chinook, in a new subfolder (`~` is the SSH account's home) |
 | `model_version` | repo's `CURRENT` | Label of a file in `config/model_versions/` |
 | `data_root` | `config/paths.env` | Override the data directory |
 | `curation_commit` | branch head | Run an exact commit |
@@ -73,7 +76,8 @@ The QA report then includes:
 
 - The SSH account can read `ua-snap/NG_IDF`, which is private. The app stage clones it with `git`, so set up a credential helper or token for that account.
 - Conda installed in `$HOME/miniconda3`, or set `driver_python`.
-- Write access to the data directory in the curation repo's `config/paths.env`, or to `data_root`.
+- Write access to the data directory in the curation repo's `config/paths.env`, or to `data_root`. The data directory is shared with the `snap` group, so any member can run the flow (for example `snapdata`).
+- Don't switch accounts while a flow run still has jobs in the Slurm queue: the flow finds its jobs with `squeue -u <account>`.
 
 ## Run
 
