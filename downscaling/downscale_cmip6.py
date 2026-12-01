@@ -796,8 +796,14 @@ def downscale_cmip6(
     second_regrid_linspace_step,
     resolution,
     final_grid_template_file="",
+    bias_adjust_partition="",
 ):
     logger = get_run_logger()
+
+    # 4 km bias adjustment needs ~500 GB per job, which only fits on analysis nodes.
+    # An empty bias_adjust_partition picks automatically; any other value is used as given.
+    if not bias_adjust_partition:
+        bias_adjust_partition = "analysis" if int(resolution) == 4 else partition
 
     reference_dir = Path(reference_dir)
     cmip6_dir = Path(cmip6_dir)
@@ -1277,6 +1283,8 @@ def downscale_cmip6(
         {
             "sim_dir": cmip6_zarr_dir,
             "train_dir": train_dir,
+            "resolution": resolution,
+            "partition": bias_adjust_partition,
         }
     )
 
@@ -1324,6 +1332,7 @@ if __name__ == "__main__":
     first_regrid_linspace_step = 0.5
     second_regrid_linspace_step = 0.25
     resolution = 4
+    bias_adjust_partition = ""  # empty → "analysis" at 4 km, else `partition`
 
     # If not "all", specify any of these flow steps as a space-separated string:
     # - create_remote_directories
@@ -1366,6 +1375,7 @@ if __name__ == "__main__":
         "first_regrid_linspace_step": first_regrid_linspace_step,
         "second_regrid_linspace_step": second_regrid_linspace_step,
         "resolution": resolution,
+        "bias_adjust_partition": bias_adjust_partition,
     }
     downscale_cmip6.serve(
         name="downscale-cmip6",
