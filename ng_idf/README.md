@@ -63,7 +63,7 @@ When the author updates the model (the soil-temperature DHSVM is expected by the
 
 The flow checks that the tag exists and resolves to the commit in the version file before it downloads anything.
 
-Only the stages that read the model run again: app → DHSVM build → reference runs → production runs → coverage → QA. The forcing extraction (about 30 TB of reads) is reused.
+Only the stages that read the model run again: app → DHSVM build → reference runs → production runs and land-cover scenario runs → coverage → QA. The forcing extraction (about 30 TB of reads) is reused.
 
 The QA report then includes:
 - a model-change section: what changed in the author's code, method settings and DHSVM source;
