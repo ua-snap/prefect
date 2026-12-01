@@ -38,7 +38,7 @@ The report for the dataset author is a separate self-contained HTML file written
 
 | Parameter | Default | |
 |---|---|---|
-| `ssh_username`, `ssh_private_key_path` | | Chinook account that owns the data directory |
+| `ssh_username`, `ssh_private_key_path` | `snapdata`, `/home/snapdata/.ssh/id_rsa` | Chinook account the flow logs in as (a member of the data directory's group) and its RSA key without a passphrase |
 | `branch_name` | `main` | Branch of the **curation** repo (`ng-idf_curation`), not of this prefect repo |
 | `working_directory` | `~/ngidf_flow_runs` | Where each flow run downloads the code on Chinook, in a new subfolder (`~` is the SSH account's home) |
 | `model_version` | repo's `CURRENT` | Label of a file in `config/model_versions/` |
@@ -79,12 +79,55 @@ The QA report then includes:
 - Write access to the data directory in the curation repo's `config/paths.env`, or to `data_root`. The data directory is shared with the `snap` group, so any member can run the flow (for example `snapdata`).
 - Don't switch accounts while a flow run still has jobs in the Slurm queue: the flow finds its jobs with `squeue -u <account>`.
 
-## Run
+## Serve with PM2 (as `snapdata` on chinook04)
+
+PM2 keeps the flow served as `snapdata` on chinook04, the way SNAP's other flows run, so anyone can start a run from the Prefect web page. The settings are in `ng_idf/pm2.config.js`.
+
+**Once, logged in as `snapdata` on chinook04:**
+```bash
+pm2 --version
+conda create -y -n ngidf_prefect -c conda-forge python=3.11 prefect=2.14.13 paramiko "griffe<1.0" "pydantic<2.11"
+git clone --branch ng-idf-pipeline https://github.com/ua-snap/prefect.git ~/prefect-ngidf
+ssh -i ~/.ssh/id_rsa -o BatchMode=yes snapdata@chinook04.rcs.alaska.edu true && echo key ok
+~/miniconda3/bin/python3 --version
+sbatch --test-only --partition=t2small --qos=tier2 --wrap=true
+pm2 start ~/prefect-ngidf/ng_idf/pm2.config.js
+pm2 save
+pm2 logs ngidf_pipeline --lines 20
+```
+
+What each part is for:
+- **The environment** `ngidf_prefect` matches the server, which runs Prefect 2.14.13. The two pins are required, because newer `griffe` and `pydantic` break Prefect 2.14. It is its own environment, so the one the other flows use is untouched.
+- **The clone** `~/prefect-ngidf` is on this flow's branch, apart from the clone the other flows serve from.
+- **The `ssh` line** checks that the flow can log in to chinook04 as `snapdata` with `~/.ssh/id_rsa`. It should print `key ok`.
+- **The two checks before `pm2 start`:** the Python that runs `pipeline.py` must be 3.9 or later, and `snapdata` must be able to submit to the pipeline's partition. `sbatch --test-only` submits nothing.
+- **`pm2 save`** brings the process back after a reboot.
+- **`pm2 logs`** should say that the flow `ng-idf-pipeline` is being served.
+
+Only one process should serve the deployment. Stop any other serve process (for example in someone's tmux) first.
+
+**Start a run:** on the Prefect web page, go to **Deployments → ng-idf-pipeline → Run → Custom run**. Name the run (the name goes on the PDF cover) and set `branch_name`. The other parameters default to `snapdata` and its key. From a shell with Prefect 2.14 instead:
+```bash
+prefect deployment run 'ng-idf-pipeline/ng-idf-pipeline' --param branch_name=main
+```
+
+**After this flow's code changes** (this branch of the prefect repo), as `snapdata`:
+```bash
+cd ~/prefect-ngidf
+git pull
+pm2 restart ngidf_pipeline
+```
+Restart only when no flow run is in progress. A restart stops a running flow; its Slurm jobs keep going, and a new run with the same parameters picks them up. Changes to the curation repo need no restart, because every flow run downloads fresh code.
+
+**Check on it:** `pm2 list`, `pm2 logs ngidf_pipeline`. If runs stay "Late" or "Scheduled" on the web page, the process is down: `pm2 restart ngidf_pipeline`.
+
+## Run by hand (development)
 
 ```bash
-cd ng_idf
-python ngidf_pipeline.py      # serves the deployment "ng-idf-pipeline"
+export PYTHONPATH=$PWD        # the repo root, for utils/
+python ng_idf/ngidf_pipeline.py      # serves the deployment "ng-idf-pipeline"
 ```
+Stop the PM2 process first (`pm2 stop ngidf_pipeline` as `snapdata`), or two processes serve the same deployment.
 
 ## Tests
 

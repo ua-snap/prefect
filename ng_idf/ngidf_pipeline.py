@@ -499,8 +499,9 @@ if __name__ == "__main__":
     ngidf_pipeline.serve(
         name="ng-idf-pipeline",
         parameters={
-            "ssh_username": "jdpaul3",
-            "ssh_private_key_path": "/path/to/.ssh/id_rsa",
+            # served by PM2 as snapdata on chinook04 (README, "Serve with PM2"), like SNAP's other flows
+            "ssh_username": "snapdata",
+            "ssh_private_key_path": "/home/snapdata/.ssh/id_rsa",
             "branch_name": "main",
             "working_directory": "~/ngidf_flow_runs",
             "model_version": "",
