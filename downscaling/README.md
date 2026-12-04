@@ -109,7 +109,7 @@ Ensure you have:
 | `variables` | str | Space-separated CMIP6 variable IDs | `"tasmin tasmax dtr pr"` |
 | `models` | str | Space-separated model names or `"all"` | `"CESM2 GFDL-ESM4"` or `"all"` |
 | `scenarios` | str | Space-separated scenarios or `"all"` | `"historical ssp370"` or `"all"` |
-| `partition` | str | SLURM partition | `"t2small"` |
+| `partition` | str | SLURM partition for every step except bias adjustment (see `bias_adjust_partition`) | `"t2small"` |
 | `cascade_grid_coords_file` | str | Template file for intermediate grids | See below |
 | `flow_steps` | str | Which steps to run (see [Common Workflows](#common-workflows)) | `"all"` |
 | `first_regrid_linspace_step` | float | Step size for first intermediate grid | `0.5` |
@@ -121,6 +121,7 @@ Ensure you have:
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `final_grid_template_file` | str | `""` | ERA5 file to use as final grid template. Leave blank to use the resolution-based default bundled with the repo (see below). |
+| `bias_adjust_partition` | str | `""` | SLURM partition for the bias adjustment step. Leave blank to choose automatically: `"analysis"` at 4 km (each job needs about 500 GB, which does not fit on the 128 GB `t2small` nodes), otherwise `partition`. Any other value is used as given. |
 
 ### Template File Parameters
 
@@ -194,6 +195,7 @@ From the Prefect server UI, start a new flow run using parameters like these:
         "first_regrid_linspace_step": 0.5,
         "second_regrid_linspace_step": 0.25,
         "resolution": 12,
+        "bias_adjust_partition": "", # blank → "analysis" at 4 km, else `partition`
     }
 ```
 

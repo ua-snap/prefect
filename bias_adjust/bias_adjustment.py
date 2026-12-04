@@ -33,6 +33,7 @@ def run_bias_adjustment(
     scenarios,
     variables,
     slurm_dir,
+    resolution,
 ):
     """This function will ssh to the remote server and run the slurm launcher script"""
     logger = get_run_logger()
@@ -50,7 +51,8 @@ def run_bias_adjustment(
         f"--models '{models}' "
         f"--scenarios '{scenarios}' "
         f"--variables '{variables}' "
-        f"--slurm_dir {slurm_dir}"
+        f"--slurm_dir {slurm_dir} "
+        f"--resolution {resolution}km"
     )
 
     exit_status, stdout, stderr = utils.exec_command(ssh, cmd)
@@ -83,6 +85,7 @@ def bias_adjustment(
     base_output_dir,
     run_name,
     partition,
+    resolution,
 ):
     variables = cmip6.validate_vars(variables, return_list=False)
     models = cmip6.validate_models(models, return_list=False)
@@ -135,6 +138,7 @@ def bias_adjustment(
             "models": models,
             "scenarios": scenarios,
             "variables": variables,
+            "resolution": resolution,
         }
         job_ids = run_bias_adjustment(**kwargs)
 
@@ -163,8 +167,9 @@ if __name__ == "__main__":
     sim_dir = "/center1/CMIP6/snapdata/cmip6_4km_downscaling/cmip6_zarr"
     train_dir = "/center1/CMIP6/snapdata/cmip6_4km_downscaling/trained_datasets"
     run_name = "cmip6_4km_downscaling"
-    netcdf_dir = "/beegfs/CMIP6/snapdata/cmip6_4km_3338/regrid"
-    partition = "t2small"
+    resolution = 4
+    # 4 km bias adjustment needs the large-memory analysis nodes
+    partition = "analysis"
 
     bias_adjustment.serve(
         name="cmip6-bias-adjustment",
@@ -182,7 +187,7 @@ if __name__ == "__main__":
             "models": models,
             "scenarios": scenarios,
             "variables": variables,
-            "netcdf_dir": netcdf_dir,
             "partition": partition,
+            "resolution": resolution,
         },
     )
